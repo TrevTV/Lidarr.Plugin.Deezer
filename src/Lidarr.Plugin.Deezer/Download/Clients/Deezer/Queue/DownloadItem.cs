@@ -12,6 +12,7 @@ using DeezNET.Data;
 using DeezNET.Exceptions;
 using Newtonsoft.Json.Linq;
 using NLog;
+using NzbDrone.Common.Instrumentation;
 using NzbDrone.Common.Instrumentation.Extensions;
 using NzbDrone.Core.Parser.Model;
 using NzbDrone.Plugin.Deezer;
@@ -45,6 +46,7 @@ namespace NzbDrone.Core.Download.Clients.Deezer.Queue
                 };
 
                 await item.SetDeezerData();
+                item.SetMusicBrainzTags();
             }
 
             return item;
@@ -72,6 +74,7 @@ namespace NzbDrone.Core.Download.Clients.Deezer.Queue
         private (long id, long size)[] _tracks;
         private DeezerURL _deezerUrl;
         private JToken _deezerAlbum;
+        private MusicBrainzTags _musicBrainzTags;
         private DateTime _lastARLValidityCheck = DateTime.MinValue;
 
         public async Task DoDownload(DeezerSettings settings, Logger logger, CancellationToken cancellation = default)
@@ -162,6 +165,13 @@ namespace NzbDrone.Core.Download.Clients.Deezer.Queue
 
             await DeezerAPI.Instance.Client.Downloader.ApplyMetadataToFile(track, outPath, 512, plainLyrics, token: cancellation);
 
+            if (_musicBrainzTags != null)
+            {
+                var discNumber = page["DATA"]?["DISK_NUMBER"]?.Value<int>() ?? 0;
+                var trackNumber = page["DATA"]?["TRACK_NUMBER"]?.Value<int>() ?? 0;
+                _musicBrainzTags.WriteTo(outPath, discNumber, trackNumber);
+            }
+
             if (syncLyrics != null)
                 await CreateLrcFile(Path.Combine(outDir, MetadataUtilities.GetFilledTemplate("%track% - %title%.%ext%", "lrc", page, _deezerAlbum)), syncLyrics);
 
@@ -214,6 +224,19 @@ namespace NzbDrone.Core.Download.Clients.Deezer.Queue
             Artist = album.ArtistName;
             Explicit = album.Explicit;
             TotalSize = _tracks.Sum(t => t.size);
+        }
+
+        private void SetMusicBrainzTags()
+        {
+            try
+            {
+                _musicBrainzTags = MusicBrainzTags.FromRemoteAlbum(RemoteAlbum, _tracks.Length);
+            }
+            catch (Exception ex)
+            {
+                // Tagging is best-effort; never fail the grab because the IDs couldn't be read
+                NzbDroneLogger.GetLogger(this).Warn(ex, "Could not read MusicBrainz IDs for {0}", RemoteAlbum);
+            }
         }
 
         private static async Task CreateLrcFile(string lrcFilePath, List<SyncLyrics> syncLyrics)
